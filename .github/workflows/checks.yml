@@ -54,6 +54,17 @@ jobs:
       # index. Each page load is a child process with a stubbed browser, because
       # the store holds the index in memory and a reload is what drops it.
       - run: npm run check:history
+      # The product-truth ratchet: relevance (a job ad or an adviser's own
+      # press release is not a red flag; the sweep reaches back two years),
+      # related-entity ranking + the "screened and found clear" clearance, and
+      # the golden governance cases (the ED/PMLA matter two hops from the
+      # subject, the sibling entity in a fund trail). Unit suites prove the code
+      # runs; these prove the product still finds what matters — so a refactor
+      # that passes everything else and silently loses a finding fails here.
+      # Fixtures only: no credential, no network.
+      - run: npm run check:relevance
+      - run: npm run check:related
+      - run: npm run check:golden
 
   registry-parser:
     runs-on: ubuntu-latest
