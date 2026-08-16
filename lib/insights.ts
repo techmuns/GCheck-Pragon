@@ -1,6 +1,7 @@
 import OpenAI from "openai";
 import type { Subject } from "./types";
-import { env, hasOpenAI } from "./collectors/env";
+import { callBedrockStructured } from "./bedrock.mjs";
+import { env, hasLlm, llmProviderChain } from "./collectors/env";
 import type { Article } from "./collectors/reader";
 
 // ── Reading an article, not its headline ────────────────────────────────────
@@ -91,9 +92,8 @@ export async function extractInsights(
   articles: Article[],
   emit?: (text: string, meta?: { url?: string; level?: "step" | "skip" | "warn" }) => void,
 ): Promise<Insight[]> {
-  if (!hasOpenAI() || articles.length === 0) return [];
+  if (!hasLlm() || articles.length === 0) return [];
 
-  const client = new OpenAI({ apiKey: env.openaiApiKey, timeout: 40_000, maxRetries: 1 });
   const out: Insight[] = [];
   const CONCURRENCY = 3;
 
@@ -102,7 +102,7 @@ export async function extractInsights(
     const results = await Promise.all(
       chunk.map(async (article) => {
         try {
-          return await readOne(client, subject, article, emit);
+          return await readOne(subject, article, emit);
         } catch (err) {
           emit?.(`Could not read ${article.title ?? article.url} — ${err instanceof Error ? err.message : String(err)}`, {
             level: "warn",
@@ -118,7 +118,6 @@ export async function extractInsights(
 }
 
 async function readOne(
-  client: OpenAI,
   subject: Subject,
   article: Article,
   emit?: (text: string, meta?: { url?: string; level?: "step" | "skip" | "warn" }) => void,
@@ -151,19 +150,7 @@ async function readOne(
     .filter(Boolean)
     .join("\n");
 
-  const completion = await client.chat.completions.create({
-    model: env.openaiModel,
-    temperature: 0,
-    messages: [
-      { role: "system", content: system },
-      { role: "user", content: user },
-    ],
-    response_format: { type: "json_schema", json_schema: { name: "article_insights", strict: true, schema: schema() } },
-  });
-
-  const raw = completion.choices[0]?.message?.content;
-  if (!raw) return [];
-  const parsed = JSON.parse(raw) as ModelResponse;
+  const parsed = await askModel(system, user);
 
   if (!parsed.concernsSubject) {
     emit?.(`Read ${article.title ?? article.url} — it concerns someone else of the same name, excluded`, { level: "skip" });
@@ -208,6 +195,50 @@ async function readOne(
 
   if (kept.length > 0) emit?.(`Read ${article.title ?? article.url} — ${kept.length} finding(s)`);
   return kept;
+}
+
+/**
+ * Ask whichever model is configured for the structured read.
+ *
+ * Providers are tried in order — Claude via Bedrock first, OpenAI only as an
+ * automatic fallback (llmProviderChain), exactly as the summary, critic and
+ * judgment readers do. The prompt and the schema are shared across providers,
+ * so the two paths cannot drift; only the transport differs. Whatever comes
+ * back is validated by the caller before any of it becomes a finding.
+ */
+async function askModel(system: string, user: string): Promise<ModelResponse> {
+  let lastErr: unknown = new Error("No LLM provider configured.");
+  for (const provider of llmProviderChain()) {
+    try {
+      if (provider === "bedrock") {
+        const { data } = await callBedrockStructured<ModelResponse>({
+          system,
+          user,
+          toolName: "article_insights",
+          toolDescription: "Extract governance facts from a single news article.",
+          schema: schema() as unknown as Record<string, unknown>,
+          maxTokens: 1500,
+        });
+        return data;
+      }
+      const client = new OpenAI({ apiKey: env.openaiApiKey, timeout: 40_000, maxRetries: 1 });
+      const completion = await client.chat.completions.create({
+        model: env.openaiModel,
+        temperature: 0,
+        messages: [
+          { role: "system", content: system },
+          { role: "user", content: user },
+        ],
+        response_format: { type: "json_schema", json_schema: { name: "article_insights", strict: true, schema: schema() } },
+      });
+      const raw = completion.choices[0]?.message?.content;
+      if (!raw) throw new Error("Empty response from the model.");
+      return JSON.parse(raw) as ModelResponse;
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr;
 }
 
 /** Whitespace-insensitive containment, so a quote that differs only in line

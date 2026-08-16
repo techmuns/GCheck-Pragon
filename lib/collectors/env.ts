@@ -1,4 +1,5 @@
 import { hostToken } from "../hostToken";
+import { llmProviderChain, type LlmProvider } from "../llm-provider.mjs";
 
 // ── Credential / key configuration ─────────────────────────────────────────
 // All source credentials come from environment variables. Nothing is committed.
@@ -107,7 +108,16 @@ export function hasBedrockKey(): boolean {
 
 // Provider order (Bedrock first, OpenAI as automatic fallback) is defined once
 // in ../llm-provider.mjs so scripts/llm-healthcheck.mjs shares the exact rule.
-export { llmProviderChain, type LlmProvider } from "../llm-provider.mjs";
+export { llmProviderChain };
+export type { LlmProvider };
+
+/** True when at least one LLM provider is configured — Claude via Bedrock, or
+ *  OpenAI as the fallback. The article and profile readers gate on THIS rather
+ *  than on any single provider, so a Bedrock-only deploy (the default) still
+ *  reads and extracts instead of silently degrading to headlines. */
+export function hasLlm(): boolean {
+  return llmProviderChain().length > 0;
+}
 
 /** Can an article be opened at all? With neither credential the brief is built
  *  from headlines, and says so rather than pretending it read anything. */

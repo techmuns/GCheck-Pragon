@@ -1,6 +1,7 @@
 import OpenAI from "openai";
 import type { Subject } from "./types";
-import { env, hasOpenAI } from "./collectors/env";
+import { callBedrockStructured } from "./bedrock.mjs";
+import { env, hasLlm, llmProviderChain } from "./collectors/env";
 import type { Article } from "./collectors/reader";
 
 // ── Reading a profile, not a headline ───────────────────────────────────────
@@ -86,9 +87,8 @@ export async function extractProfile(
   articles: Article[],
   emit?: (text: string, meta?: { url?: string; level?: "step" | "skip" | "warn" }) => void,
 ): Promise<ProfileFacts[]> {
-  if (!hasOpenAI() || articles.length === 0) return [];
+  if (!hasLlm() || articles.length === 0) return [];
 
-  const client = new OpenAI({ apiKey: env.openaiApiKey, timeout: 40_000, maxRetries: 1 });
   const out: ProfileFacts[] = [];
   const CONCURRENCY = 3;
 
@@ -97,7 +97,7 @@ export async function extractProfile(
     const results = await Promise.all(
       chunk.map(async (article) => {
         try {
-          return await readOne(client, subject, article, emit);
+          return await readOne(subject, article, emit);
         } catch (err) {
           emit?.(`Could not read the profile at ${article.title ?? article.url} — ${err instanceof Error ? err.message : String(err)}`, {
             level: "warn",
@@ -113,7 +113,6 @@ export async function extractProfile(
 }
 
 async function readOne(
-  client: OpenAI,
   subject: Subject,
   article: Article,
   emit?: (text: string, meta?: { url?: string; level?: "step" | "skip" | "warn" }) => void,
@@ -145,19 +144,7 @@ async function readOne(
     .filter(Boolean)
     .join("\n");
 
-  const completion = await client.chat.completions.create({
-    model: env.openaiModel,
-    temperature: 0,
-    messages: [
-      { role: "system", content: system },
-      { role: "user", content: user },
-    ],
-    response_format: { type: "json_schema", json_schema: { name: "subject_profile", strict: true, schema: schema() } },
-  });
-
-  const raw = completion.choices[0]?.message?.content;
-  if (!raw) return null;
-  const parsed = JSON.parse(raw) as ModelResponse;
+  const parsed = await askModel(system, user);
 
   if (!parsed.concernsSubject) {
     emit?.(`Read the profile at ${article.title ?? article.url} — it is about someone else of the same name, excluded`, { level: "skip" });
@@ -197,6 +184,50 @@ async function readOne(
 
   emit?.(`Read the profile at ${article.title ?? article.url} — ${highlights.length} background fact(s)`);
   return facts;
+}
+
+/**
+ * Ask whichever model is configured for the structured read.
+ *
+ * Providers are tried in order — Claude via Bedrock first, OpenAI only as an
+ * automatic fallback (llmProviderChain), the same as everywhere else the
+ * pipeline reads with a model. The prompt and schema are shared across
+ * providers so the paths cannot drift; only the transport differs. The caller
+ * drops any page whose facts do not hold up, whichever model produced them.
+ */
+async function askModel(system: string, user: string): Promise<ModelResponse> {
+  let lastErr: unknown = new Error("No LLM provider configured.");
+  for (const provider of llmProviderChain()) {
+    try {
+      if (provider === "bedrock") {
+        const { data } = await callBedrockStructured<ModelResponse>({
+          system,
+          user,
+          toolName: "subject_profile",
+          toolDescription: "Build a factual profile of a due-diligence subject from one public page.",
+          schema: schema() as unknown as Record<string, unknown>,
+          maxTokens: 1200,
+        });
+        return data;
+      }
+      const client = new OpenAI({ apiKey: env.openaiApiKey, timeout: 40_000, maxRetries: 1 });
+      const completion = await client.chat.completions.create({
+        model: env.openaiModel,
+        temperature: 0,
+        messages: [
+          { role: "system", content: system },
+          { role: "user", content: user },
+        ],
+        response_format: { type: "json_schema", json_schema: { name: "subject_profile", strict: true, schema: schema() } },
+      });
+      const raw = completion.choices[0]?.message?.content;
+      if (!raw) throw new Error("Empty response from the model.");
+      return JSON.parse(raw) as ModelResponse;
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr;
 }
 
 function str(v: unknown): string | undefined {

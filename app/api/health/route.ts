@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { backendChain } from "@/lib/collectors/google";
 import { newsChain } from "@/lib/collectors/news";
 import { readerChain } from "@/lib/collectors/reader";
-import { hasOpenAI } from "@/lib/collectors/env";
+import { hasLlm } from "@/lib/collectors/env";
 import { tokenHealth } from "@/lib/tokenHealth";
 import { cacheStats } from "@/lib/searchCache";
 import { backendHealthSnapshot } from "@/lib/collectors/backendHealth";
@@ -65,8 +65,11 @@ export async function GET() {
         backends: readerChain(),
         configured: readerChain().length > 0,
         // Reading an article is a fetch AND an extraction; one without the
-        // other reads pages it cannot turn into findings.
-        extraction: hasOpenAI(),
+        // other reads pages it cannot turn into findings. Extraction runs on
+        // whichever LLM is configured — Claude via Bedrock first, OpenAI as a
+        // fallback — so this is true whenever any provider is set, not OpenAI
+        // alone.
+        extraction: hasLlm(),
       },
       munshotToken: {
         state: token.state,

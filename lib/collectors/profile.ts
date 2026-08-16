@@ -1,6 +1,6 @@
 import type { CollectorResult, RawHit } from "../types";
 import { entityMentioned } from "../queries";
-import { hasOpenAI, hasReader } from "./env";
+import { hasLlm, hasReader } from "./env";
 import { canonicalUrl, type Collector } from "./types";
 import { searchWeb, sleep } from "./google";
 import { readArticles } from "./reader";
@@ -60,11 +60,11 @@ export const profileCollector: Collector = async (ctx) => {
       hits: [],
     };
   }
-  if (!hasOpenAI()) {
+  if (!hasLlm()) {
     return {
       ...base,
       status: "skipped",
-      note: "No extractor configured to structure a profile — set OPENAI_API_KEY.",
+      note: "No extractor configured to structure a profile — set BEDROCK_API_KEY (or OPENAI_API_KEY).",
       hits: [],
     };
   }
