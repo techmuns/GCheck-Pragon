@@ -4,9 +4,11 @@ import { collectors, type CollectorContext } from "./collectors";
 import { resolveIdentity } from "./collectors/directors";
 import { anchorNames, resolveDirector } from "./collectors/indiafilings";
 import { synthesizeBrief } from "./synthesize";
-import { diligenceEnabled, runBoardDiligence, sweepRelatedEntities } from "./diligence";
+import { diligenceEnabled, runBoardDiligence, mapRelationships } from "./diligence";
+import { discoverLineage } from "./lineage";
+import { discoverAddressCluster } from "./addressCluster";
 import { findLeads } from "./critic";
-import type { CollectorResult, RunEvent, SourceProgress, Subject } from "./types";
+import type { CollectorResult, Run, RunEvent, SourceProgress, Subject } from "./types";
 
 // ── Research workflow (Phase 2) ────────────────────────────────────────────
 // Real multi-source retrieval. For the run's subject + enabled keywords it runs
@@ -241,19 +243,34 @@ async function execute(runId: string): Promise<void> {
           emit: (text) => appendEvent(runId, { level: "step", sourceId: "diligence", text }),
           onUpdate: (people) => updateRun(runId, { diligence: people }),
         });
-        // One hop out: adverse material at the companies the board sits on.
-        // Wrapped separately — the sweep failing must not read as the board
-        // diligence having failed.
+        // The relationship map. No longer just one hop out through the board:
+        // the subject's own record is read for a self-disclosed predecessor
+        // (brand lineage) and for companies at its registered address, then the
+        // whole scope — those plus the board's other directorships — is screened
+        // for adverse material, and the FOUNDER of each expandable node is
+        // screened as an individual. Wrapped separately, so a discovery step
+        // failing never reads as the board diligence having failed.
         try {
-          const related = await sweepRelatedEntities(people, resolved.company, (text) =>
-            appendEvent(runId, { level: "step", sourceId: "diligence", text }),
-          );
-          if (related.length > 0) updateRun(runId, { related });
+          const emit = (text: string) => appendEvent(runId, { level: "step", sourceId: "diligence", text });
+          const master = companyMaster(results);
+          const discoveryEmit = (text: string, meta?: { url?: string; level?: RunEvent["level"] }) =>
+            appendEvent(runId, { level: meta?.level ?? "step", sourceId: "diligence", text, url: meta?.url });
+
+          const seeds = [
+            ...(await discoverLineage(resolved, { emit: discoveryEmit, incorporatedYear: master.incorporatedYear })),
+            ...(await discoverAddressCluster(resolved, master.address, discoveryEmit)),
+          ];
+
+          const { related, linked } = await mapRelationships(people, resolved, { seeds, emit });
+          const patch: Partial<Run> = {};
+          if (related.length > 0) patch.related = related;
+          if (linked.length > 0) patch.linked = linked;
+          if (Object.keys(patch).length > 0) updateRun(runId, patch);
         } catch (err) {
           appendEvent(runId, {
             level: "warn",
             sourceId: "diligence",
-            text: `Related-entity sweep stopped early — ${err instanceof Error ? err.message : String(err)}`,
+            text: `Relationship mapping stopped early — ${err instanceof Error ? err.message : String(err)}`,
           });
         }
       } catch (err) {
@@ -374,6 +391,30 @@ function reconcileIdentity(subject: Subject, results: CollectorResult[]): Subjec
   }
 
   return subject;
+}
+
+/**
+ * The subject company's own master record, off the registry collector's
+ * company-master hit: the registered address (to look for co-located companies)
+ * and the incorporation year (to test a self-disclosed founding date against
+ * it — a company "serving since 2007" that was incorporated in 2020 is standing
+ * on a predecessor's history). Absent fields simply mean that discovery cannot
+ * run, never that the run fails.
+ */
+function companyMaster(results: CollectorResult[]): { address?: string; incorporatedYear?: number } {
+  const val = (v: unknown): string | undefined => {
+    if (v == null) return undefined;
+    const s = String(v).trim();
+    return s.length > 0 ? s : undefined;
+  };
+  for (const sid of ["indiafilings", "registry"]) {
+    const hit = results.find((r) => r.sourceId === sid)?.hits.find((h) => h.extra?.category === "company-master");
+    if (!hit) continue;
+    const address = val(hit.extra?.address);
+    const year = val(hit.extra?.incorporatedOn)?.match(/(?:19|20)\d{2}/)?.[0];
+    return { address, incorporatedYear: year ? Number(year) : undefined };
+  }
+  return {};
 }
 
 /** Resolve with the collector, or reject once the deadline passes. The

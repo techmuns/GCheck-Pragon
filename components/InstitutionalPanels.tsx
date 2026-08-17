@@ -4,6 +4,7 @@ import { useState } from "react";
 import type { Run, Severity } from "@/lib/types";
 import { assessRisk, buildScope, riskMethodology, type Band, type ScopeStatus } from "@/lib/risk";
 import { buildNetwork } from "@/lib/network";
+import { buildScopeMap, overallExposure, linkTypeLabel } from "@/lib/relationships";
 import { severityStyle } from "./severity";
 import { humanizeCaps } from "@/lib/text";
 
@@ -164,6 +165,116 @@ export function NetworkContent({ run }: { run: Run }) {
       </ul>
       <p className="mt-3 text-[11px] leading-relaxed text-ink-secondary/75">
         Interlocks only — shareholding and ultimate beneficial ownership require the upgraded registry.
+      </p>
+    </>
+  );
+}
+
+// ── Relationship map ─────────────────────────────────────────────────────────
+// Every entity and person the map reached, how it was reached, and what is
+// there — the summary table a manual governance check leads with. The LINK TYPE
+// is stated on every row (a company the board shares vs. one the subject admits
+// it used to be vs. a founder off every board), and an indirect exposure — a
+// clean party tied to a flagged one — is graded Orange, not Red. The exposure
+// banner states what the map contributes to the subject's rating, and says
+// plainly when that finding is at a related party rather than the subject.
+
+const FLAG_LABEL: Record<"red" | "amber" | "clear", string> = { red: "Red", amber: "Orange", clear: "Green" };
+
+/** Fold `info` onto `clear` so a row always has one of the three flag colours. */
+function flagSev(s: Severity): "red" | "amber" | "clear" {
+  return s === "red" ? "red" : s === "amber" ? "amber" : "clear";
+}
+
+export function RelationshipContent({ run }: { run: Run }) {
+  const rows = buildScopeMap(run);
+  if (rows.length === 0) return null;
+  const exposure = overallExposure(run);
+  const es = severityStyle[flagSev(exposure.flag)];
+
+  return (
+    <>
+      {exposure.flag !== "clear" && exposure.via && (
+        <div
+          className="mb-3 rounded-lg px-3 py-2 text-[12.5px] leading-snug"
+          style={{ background: es.tint, color: es.ink, border: `1px solid ${es.border}` }}
+        >
+          <span className="font-semibold">Related-party exposure: {FLAG_LABEL[flagSev(exposure.flag)]}</span>
+          {" — "}
+          {exposure.indirect ? "a finding at a related party, not the subject's own — " : ""}
+          via {linkTypeLabel(exposure.via.linkType).toLowerCase()} to {humanizeCaps(exposure.via.name)}
+          {exposure.via.findings[0] ? `: ${exposure.via.findings[0].title}` : ""}.
+        </div>
+      )}
+
+      <div className="overflow-x-auto">
+        <table className="w-full border-collapse text-[12.5px]">
+          <thead>
+            <tr className="text-left text-[9.5px] uppercase tracking-[0.06em] text-ink-secondary/60">
+              <th className="pb-1.5 pr-3 font-semibold">Entity</th>
+              <th className="pb-1.5 pr-3 font-semibold">Link type</th>
+              <th className="pb-1.5 pr-3 font-semibold">Flag</th>
+              <th className="pb-1.5 font-semibold">Key finding</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r, i) => {
+              const s = severityStyle[flagSev(r.flag)];
+              const finding = r.findings[0];
+              return (
+                <tr key={i} className="border-t border-[rgba(23,43,77,0.06)] align-top">
+                  <td className="py-1.5 pr-3">
+                    <div className="font-medium text-navy-deep">
+                      {humanizeCaps(r.name)}
+                      {r.kind === "person" && <span className="ml-1 text-[10px] text-ink-secondary">· person</span>}
+                    </div>
+                    {r.via.length > 0 && (
+                      <div className="text-[11px] text-ink-secondary">via {r.via.map(humanizeCaps).join(", ")}</div>
+                    )}
+                  </td>
+                  <td className="py-1.5 pr-3 text-ink-secondary">{linkTypeLabel(r.linkType)}</td>
+                  <td className="py-1.5 pr-3">
+                    <span
+                      className="inline-block whitespace-nowrap rounded px-1.5 py-0.5 text-[10px] font-semibold"
+                      style={{ background: s.tint, color: s.ink, border: `1px solid ${s.border}` }}
+                    >
+                      {FLAG_LABEL[flagSev(r.flag)]}
+                      {r.exposure === "indirect" ? " · indirect" : ""}
+                    </span>
+                  </td>
+                  <td className="py-1.5 text-ink-primary">
+                    {finding ? (
+                      finding.url ? (
+                        <a
+                          href={finding.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="underline decoration-navy-primary/30 underline-offset-2 hover:decoration-navy-primary"
+                        >
+                          {finding.title}
+                        </a>
+                      ) : (
+                        finding.title
+                      )
+                    ) : r.status && /strike|liquidat|dissolv|defunct|dormant/i.test(r.status) ? (
+                      `Registry status: ${r.status}`
+                    ) : r.note ? (
+                      r.note
+                    ) : (
+                      <span className="text-ink-secondary">No adverse findings.</span>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+
+      <p className="mt-3 text-[11px] leading-relaxed text-ink-secondary/75">
+        Link type states how each entity entered scope. Indirect exposure — a clean party tied to a flagged one — is
+        graded Orange, not Red. Founder screens are name-matched; a shared registered address is an open-source lead, not
+        confirmed co-location — a full address index needs the upgraded registry.
       </p>
     </>
   );

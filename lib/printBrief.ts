@@ -6,6 +6,7 @@ import { buildProfile } from "./profileView";
 import { humanizeCaps } from "./text";
 import { assessRisk, buildScope, riskMethodology, sourceTier, type Band, type RiskContribution } from "./risk";
 import { buildNetwork } from "./network";
+import { buildScopeMap, linkTypeLabel } from "./relationships";
 import { prettyDate } from "./courtCases";
 
 // ── Print-brief derivation ──────────────────────────────────────────────────
@@ -266,11 +267,19 @@ export interface PrintRelatedRow {
   via: string;
   status?: string;
   title: string;
+  /** How the entity entered scope, in plain words. */
+  linkType: string;
+  /** The node's own flag — the PDF shows cleared links too, not just adverse. */
+  flag: Tone;
+  /** The flag is inherited from a flagged party, not the node's own finding. */
+  indirect: boolean;
+  kind: "company" | "person";
 }
 
 export interface PrintBrief {
   company: string;
-  /** Adverse material at companies linked through the board — one hop out. */
+  /** The relationship map — every entity and person reached (directorship,
+   *  brand lineage, address cluster, founder), graded, cleared links included. */
   related: PrintRelatedRow[];
   subtitle?: string;
   isDirector: boolean;
@@ -353,12 +362,22 @@ const RANK: Record<Severity, number> = { red: 3, amber: 2, clear: 1, info: 0 };
 // ── Public entry point ──────────────────────────────────────────────────────
 
 function buildPrintRelated(run: Run): PrintRelatedRow[] {
-  return (run.related ?? []).slice(0, 10).map((r) => ({
-    entity: r.entity,
-    via: r.via.join(", "),
-    status: r.status,
-    title: r.title,
-  }));
+  return buildScopeMap(run)
+    .slice(0, 14)
+    .map((r) => ({
+      entity: r.name,
+      via: r.via.join(", "),
+      status: r.status,
+      title:
+        r.findings[0]?.title ??
+        (r.status && /strike|liquidat|dissolv|defunct|dormant/i.test(r.status)
+          ? `Registry status: ${r.status}`
+          : r.note ?? "No adverse findings."),
+      linkType: linkTypeLabel(r.linkType),
+      flag: r.flag === "red" ? "red" : r.flag === "amber" ? "amber" : "green",
+      indirect: r.exposure === "indirect",
+      kind: r.kind,
+    }));
 }
 
 export function buildPrintBrief(run: Run, generatedAt: string): PrintBrief | null {

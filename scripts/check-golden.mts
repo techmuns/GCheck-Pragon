@@ -16,6 +16,9 @@ const { rankRelatedEntities, familyClusters } = await import("../lib/diligence")
 const { buildClearance } = await import("../lib/risk");
 const { entityMentioned, matchKeywords, subjectConfidence } = await import("../lib/queries");
 const { parseJudgment, sideOf } = await import("../lib/collectors/judgment");
+const { lineagePredecessors } = await import("../lib/lineage");
+const { foundersFrom } = await import("../lib/founders");
+const { buildScopeMap, overallExposure } = await import("../lib/relationships");
 import type { PersonDiligence, Run } from "../lib/types";
 
 let failures = 0;
@@ -75,6 +78,54 @@ check("money laundering is never declared clear on this run", () => {
   } as unknown as Run);
   assert.doesNotMatch(String(line), /money laundering/);
   assert.match(String(line), /political/);
+});
+
+// ═══ GOLDEN 1b — the paths a directorship sweep cannot see ═══
+// The manual skill caught Ingex two ways the board sweep never could: the
+// company's OWN site admits "(formerly OLS)", and Olive's FOUNDER — off every
+// current board — carries the ED matter. The one-hop rank above reaches Olive
+// only when a director happens to sit on both; these reach it when NObody does.
+console.log("\nGolden: brand lineage and the founder loop, with no shared board");
+
+check("the company's own history discloses the predecessor, no director shared", () => {
+  // The board here is clean and shares nothing with Olive — the tie exists only
+  // because Ingex's About Us says so.
+  const about =
+    "Ingex Botanicals (formerly OLS), established in 2007, manufactures MaQxan lutein and Sesavita sesamin extracts.";
+  const names = lineagePredecessors(about);
+  assert.ok(names.some((n) => /^OLS$/i.test(n)), `no predecessor read from the company's own words: ${JSON.stringify(names)}`);
+});
+
+check("the founder loop names Olive's founder, who sits on no current board", () => {
+  const founders = foundersFrom(
+    "Olive Lifesciences was founded by C.A. Anzar, who went on to co-found IndusViva Health Sciences.",
+  );
+  assert.ok(founders.includes("C.A. Anzar"), `founder not read: ${JSON.stringify(founders)}`);
+});
+
+check("the full chain still grades Red — as an exposure at a related party", () => {
+  // Subject board clean; Olive reached by self-disclosed lineage (a strong tie);
+  // Olive under NCLT (Orange) and its founder under ED (Red). The red must reach
+  // the overall, and it must be reported as indirect — the finding is Anzar's,
+  // not Ingex Botanicals'.
+  const run = {
+    subject: { type: "company", company: "Ingex Botanicals", promoters: [] },
+    progress: [],
+    linked: [
+      { name: "Olive Lifesciences Pvt Ltd", kind: "company", linkType: "brand-lineage", via: ["Ingex Botanicals"], hop: 1 },
+      { name: "C.A. Anzar", kind: "person", linkType: "founder-linked", via: ["Olive Lifesciences Pvt Ltd"], hop: 2 },
+    ],
+    related: [
+      { entity: "Olive Lifesciences Pvt Ltd", via: ["Ingex Botanicals"], linkType: "brand-lineage", kind: "company", hop: 1, title: "NCLT admits insolvency against Olive Lifesciences" },
+      { entity: "C.A. Anzar", via: ["Olive Lifesciences Pvt Ltd"], linkType: "founder-linked", kind: "person", hop: 2, title: ED_HEADLINE },
+    ],
+  } as unknown as Run;
+
+  const anzar = buildScopeMap(run).find((r) => /anzar/i.test(r.name));
+  assert.equal(anzar?.flag, "red", "the ED matter must grade the founder Red");
+  const ex = overallExposure(run);
+  assert.equal(ex.flag, "red", "the chain must reach Red overall");
+  assert.ok(ex.indirect, "and it must be flagged as an exposure at a related party, not the subject's own");
 });
 
 // ═══ GOLDEN 2 — RedBrick ═══

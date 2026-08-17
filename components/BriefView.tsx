@@ -11,10 +11,11 @@ import ConcernCards from "./ConcernCards";
 import NewsTable from "./NewsTable";
 import ProfileCard from "./ProfileCard";
 import DiligenceGrid from "./DiligenceSection";
-import { RiskDial, RiskDrivers, NetworkContent, ScopeContent } from "./InstitutionalPanels";
+import { RiskDial, RiskDrivers, NetworkContent, RelationshipContent, ScopeContent } from "./InstitutionalPanels";
 import CitationRef, { sourceUrls } from "./CitationRef";
 import { buildPrintBrief, formatGenerated, listConcerns, type Person } from "@/lib/printBrief";
 import { buildNetwork } from "@/lib/network";
+import { buildScopeMap } from "@/lib/relationships";
 import { sourceTier } from "@/lib/risk";
 import { humanizeCaps } from "@/lib/text";
 import { reconcile } from "@/lib/verdict";
@@ -828,37 +829,16 @@ export default function BriefView({
           </Section>
         )}
 
-        {/* One hop out: adverse material at the OTHER companies the board sits
-            on. This is where the finding a subject's own name never surfaces
-            lives — an enforcement matter at a related entity reaches the
-            subject through its people, and the row names that path. */}
-        {(run.related ?? []).length > 0 && (
-          <Section title="Related entities — adverse material" count={new Set(run.related!.map((r) => r.entity)).size}>
-            <div className="space-y-2">
-              {run.related!.map((r, i) => (
-                <div key={i} className="rounded-xl border border-[rgba(23,43,77,0.12)] bg-white/60 p-3">
-                  <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-                    <span className="text-[13px] font-semibold text-navy-deep">{r.entity}</span>
-                    {r.status && /strike|liquidat|dissolv|defunct|dormant/i.test(r.status) && (
-                      <span className="rounded-md bg-coral/12 px-2 py-0.5 text-[10.5px] font-semibold text-coral">{r.status}</span>
-                    )}
-                  </div>
-                  <p className="mt-1 text-[12.5px] leading-snug text-ink-primary">
-                    {r.url ? (
-                      <a href={r.url} target="_blank" rel="noreferrer" className="underline decoration-navy-primary/30 underline-offset-2 hover:decoration-navy-primary">
-                        {r.title}
-                      </a>
-                    ) : (
-                      r.title
-                    )}
-                  </p>
-                  {r.snippet && <p className="mt-0.5 text-[12px] leading-snug text-ink-secondary">{r.snippet}</p>}
-                  <p className="mt-1.5 text-[11px] text-ink-secondary/80">
-                    Linked to the subject via {r.via.join(", ")} — verify how much of this reaches the subject before weighing it.
-                  </p>
-                </div>
-              ))}
-            </div>
+        {/* The relationship map. Not one hop out any more: it is every entity
+            and person reached through a tie the subject's own name never carries
+            — a company it discloses it used to be, a company at its registered
+            address, the founder of a linked entity who sits on no current board.
+            The link type is on every row, and an indirect exposure is graded
+            down. This is where the finding a subject's own name never surfaces
+            lives. */}
+        {((run.linked?.length ?? 0) > 0 || (run.related?.length ?? 0) > 0) && (
+          <Section title="Relationship map" count={buildScopeMap(run).length}>
+            <RelationshipContent run={run} />
           </Section>
         )}
 

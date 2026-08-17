@@ -3,6 +3,8 @@ import type {
   CollectorResult,
   DiligenceFinding,
   Finding,
+  LinkedEntity,
+  LinkType,
   PersonDiligence,
   Subject,
 } from "./types";
@@ -15,6 +17,8 @@ import { normaliseDin } from "./directorId";
 import { cleanFindingText, titleCaseName } from "./text";
 import { searchWeb } from "./collectors/google";
 import { entityMentioned } from "./queries";
+import { discoverFounders } from "./founders";
+import { linkTypeLabel } from "./relationships";
 import type { PersonDiligence as Person, RelatedEntityFinding } from "./types";
 
 // ── Board diligence ──────────────────────────────────────────────────────────
@@ -364,8 +368,8 @@ export function rankRelatedEntities(
   people: Person[],
   subjectCompany: string,
   cap: number = relatedSweepMax(),
-): Array<{ name: string; via: string[]; status?: string }> {
-  const byName = new Map<string, { name: string; via: string[]; status?: string }>();
+): Array<{ name: string; via: string[]; status?: string; linkType: LinkType }> {
+  const byName = new Map<string, { name: string; via: string[]; status?: string; linkType: LinkType }>();
   for (const p of people) {
     for (const c of p.companies ?? []) {
       const name = c.name.trim();
@@ -376,7 +380,7 @@ export function rankRelatedEntities(
         if (!held.via.includes(p.name)) held.via.push(p.name);
         held.status = held.status ?? c.status;
       } else {
-        byName.set(key, { name, via: [p.name], status: c.status });
+        byName.set(key, { name, via: [p.name], status: c.status, linkType: "directorship" });
       }
     }
   }
@@ -415,45 +419,208 @@ function headToken(name: string): string | undefined {
 export { familyClusters } from "./family";
 
 
-/**
- * Sweep the ranked entities. Failures cost only that entity's findings — a
- * related-entity search that dies must never take down the diligence that
- * already shipped.
- */
-export async function sweepRelatedEntities(
-  people: Person[],
-  subjectCompany: string,
-  emit?: (text: string) => void,
-): Promise<RelatedEntityFinding[]> {
-  const targets = rankRelatedEntities(people, subjectCompany);
-  if (targets.length === 0) return [];
-  emit?.(`Sweeping ${targets.length} related entit${targets.length === 1 ? "y" : "ies"} for adverse material`);
+/** How many company nodes get the founder-identification hop, and how many
+ *  founders each. Bounded because every founder is one more metered search. */
+function founderExpandMax(): number {
+  const n = Number(process.env.FOUNDER_EXPAND_MAX);
+  return Number.isFinite(n) && n > 0 ? n : 4;
+}
+function foundersPerEntity(): number {
+  const n = Number(process.env.FOUNDERS_PER_ENTITY);
+  return Number.isFinite(n) && n > 0 ? n : 2;
+}
+/** The most nodes one run will screen, across every discovery method. */
+function nodeCap(): number {
+  const n = Number(process.env.RELATIONSHIP_NODE_CAP);
+  return Number.isFinite(n) && n > 0 ? n : 12;
+}
 
-  const out: RelatedEntityFinding[] = [];
-  for (const t of targets) {
+/** The serious end of the vocabulary a FOUNDER is screened on. Narrower than the
+ *  entity sweep on purpose: a person's name is namesake-prone, so only the
+ *  gravest terms earn the false-positive risk. */
+const FOUNDER_TERMS = [
+  "fraud",
+  '"enforcement directorate"',
+  "PMLA",
+  '"money laundering"',
+  "arrested",
+  "chargesheet",
+  "scam",
+  "ponzi",
+  "CBI",
+];
+
+function normKey(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+function sameEntity(a: string, b: string): boolean {
+  const ka = normKey(a);
+  return ka.length > 0 && ka === normKey(b);
+}
+
+/**
+ * Merge seeds from every discovery method onto one deduped node list.
+ *
+ * A company reached two ways keeps the STRONGER statement of how it is tied: a
+ * self-disclosed brand lineage outranks a shared directorship to the same
+ * company, because "they say they used to be this company" is a more specific
+ * fact than "a director sits on both". Lineage and directorship ties lead the
+ * list; the total is capped so cost stays bounded.
+ */
+function mergeSeeds(all: LinkedEntity[]): LinkedEntity[] {
+  const order: Record<LinkType, number> = {
+    "brand-lineage": 0,
+    directorship: 1,
+    "address-cluster": 2,
+    "founder-linked": 3,
+  };
+  const byKey = new Map<string, LinkedEntity>();
+  for (const s of all) {
+    const k = normKey(s.name);
+    if (!k) continue;
+    const held = byKey.get(k);
+    if (!held) {
+      byKey.set(k, { ...s, via: [...s.via] });
+      continue;
+    }
+    for (const v of s.via) if (!held.via.includes(v)) held.via.push(v);
+    held.status ??= s.status;
+    held.note ??= s.note;
+    held.url ??= s.url;
+    if (order[s.linkType] < order[held.linkType]) held.linkType = s.linkType;
+    held.hop = Math.min(held.hop, s.hop);
+  }
+  return [...byKey.values()]
+    .sort((a, b) => order[a.linkType] - order[b.linkType] || a.hop - b.hop || b.via.length - a.via.length)
+    .slice(0, nodeCap());
+}
+
+function summariseLinks(seeds: LinkedEntity[]): string {
+  const counts = new Map<LinkType, number>();
+  for (const s of seeds) counts.set(s.linkType, (counts.get(s.linkType) ?? 0) + 1);
+  return [...counts.entries()].map(([lt, n]) => `${n} ${linkTypeLabel(lt).toLowerCase()}`).join(", ");
+}
+
+/** Search a name against a term set; keep up to three hits that actually name
+ *  it — the guard that keeps a sibling's trouble off this one. */
+async function adverseHits(
+  name: string,
+  terms: string[],
+): Promise<Array<{ title: string; url?: string; snippet?: string }>> {
+  try {
+    const results = await searchWeb(`"${name}" (${terms.join(" OR ")})`);
+    const kept: Array<{ title: string; url?: string; snippet?: string }> = [];
+    for (const r of results) {
+      if (kept.length >= 3) break;
+      if (!entityMentioned(`${r.title} ${r.snippet ?? ""}`, name)) continue;
+      kept.push({ title: r.title, url: r.url, snippet: r.snippet });
+    }
+    return kept;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Map the subject's relationships and screen every node.
+ *
+ * Supersedes the one-hop related sweep. The seeds are no longer only the board's
+ * other directorships: brand-lineage predecessors and registered-address
+ * neighbours discovered upstream are handed in, each carrying how it was found.
+ * Every company node is screened for adverse material; then, for the nodes worth
+ * expanding, the FOUNDER of each is identified and screened as an individual —
+ * the hop that reaches a compromised founder of an otherwise-clean company,
+ * exactly the finding a directorship sweep of that company cannot see.
+ *
+ * Bounded and wrapped throughout: any one search failing costs that node's
+ * findings, never the map. Returns the adverse findings AND the full scope, so a
+ * clean linked entity is still recorded as screened, not silently dropped.
+ */
+export async function mapRelationships(
+  people: Person[],
+  subject: Subject,
+  opts?: { seeds?: LinkedEntity[]; emit?: (text: string) => void },
+): Promise<{ related: RelatedEntityFinding[]; linked: LinkedEntity[] }> {
+  const emit = opts?.emit;
+  const subjectCompany = subject.company;
+
+  const directorships: LinkedEntity[] = rankRelatedEntities(people, subjectCompany).map((r) => ({
+    name: r.name,
+    kind: "company",
+    linkType: r.linkType,
+    via: r.via,
+    status: r.status,
+    hop: 1,
+  }));
+
+  const seeds = mergeSeeds([...(opts?.seeds ?? []), ...directorships]);
+  const linked: LinkedEntity[] = [...seeds];
+  if (seeds.length === 0) return { related: [], linked };
+
+  emit?.(`Mapping ${seeds.length} linked ${seeds.length === 1 ? "entity" : "entities"} — ${summariseLinks(seeds)}`);
+
+  const related: RelatedEntityFinding[] = [];
+
+  // 1. Screen each company node for adverse material.
+  for (const seed of seeds) {
+    if (seed.kind !== "company") continue;
+    const hits = await adverseHits(seed.name, RELATED_TERMS);
+    for (const r of hits) {
+      related.push({
+        entity: seed.name,
+        via: seed.via,
+        status: seed.status,
+        title: r.title,
+        url: r.url,
+        snippet: r.snippet,
+        linkType: seed.linkType,
+        kind: "company",
+        hop: seed.hop,
+      });
+    }
+    if (hits.length > 0) {
+      emit?.(`${seed.name}: ${hits.length} adverse mention(s) — ${linkTypeLabel(seed.linkType)}, via ${seed.via.join(", ")}`);
+    }
+  }
+
+  // 2. Founder loop: expand the nodes where a founder is the likely carrier —
+  //    a self-disclosed predecessor, or any node that itself came back adverse.
+  const expand = seeds
+    .filter((s) => s.kind === "company")
+    .filter((s) => s.linkType === "brand-lineage" || related.some((r) => sameEntity(r.entity, s.name)))
+    .slice(0, founderExpandMax());
+
+  for (const seed of expand) {
+    let founders: string[] = [];
     try {
-      const results = await searchWeb(`"${t.name}" (${RELATED_TERMS.join(" OR ")})`);
+      founders = await discoverFounders(seed.name, emit ? (t) => emit(t) : undefined, foundersPerEntity());
+    } catch {
+      founders = [];
+    }
+    for (const person of founders) {
+      if (sameEntity(person, subjectCompany) || entityMentioned(subjectCompany, person)) continue;
+      if (!linked.some((l) => sameEntity(l.name, person))) {
+        linked.push({ name: person, kind: "person", linkType: "founder-linked", via: [seed.name], hop: seed.hop + 1 });
+      }
+      const hits = await adverseHits(person, FOUNDER_TERMS);
       let kept = 0;
-      for (const r of results) {
-        if (kept >= 3) break;
-        const hay = `${r.title} ${r.snippet ?? ""}`;
-        // The result must actually name the related entity — the guard that
-        // keeps a sibling brand's trouble from being pinned on this one.
-        if (!entityMentioned(hay, t.name)) continue;
-        kept += 1;
-        out.push({
-          entity: t.name,
-          via: t.via,
-          status: t.status,
+      for (const r of hits) {
+        if (!entityMentioned(`${r.title} ${r.snippet ?? ""}`, person)) continue;
+        related.push({
+          entity: person,
+          via: [seed.name],
           title: r.title,
           url: r.url,
           snippet: r.snippet,
+          linkType: "founder-linked",
+          kind: "person",
+          hop: seed.hop + 1,
         });
+        kept += 1;
       }
-      if (kept > 0) emit?.(`${t.name}: ${kept} adverse mention(s) — linked via ${t.via.join(", ")}`);
-    } catch {
-      // This entity's search failed; the next one still runs.
+      if (kept > 0) emit?.(`${person} — founder of ${seed.name}: ${kept} adverse mention(s)`);
     }
   }
-  return out;
+
+  return { related, linked };
 }

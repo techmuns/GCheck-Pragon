@@ -257,6 +257,50 @@ export interface DiligenceFinding {
   url?: string;
 }
 
+/**
+ * How a related entity or person entered the subject's scope — the "Link Type"
+ * a reader scans to understand WHY something is in the report, not merely that
+ * it is. A manual governance check states this against every row: a company the
+ * subject's own directors sit on is a different kind of tie from one reached
+ * only because the subject's website admits it used to *be* that company, and a
+ * founder who left every board years ago is a third. Collapsing them into "a
+ * related entity" throws away the one fact that tells the reader how hard to
+ * look.
+ */
+export type LinkType =
+  | "directorship" // A company the subject's board also sits on.
+  | "brand-lineage" // Self-disclosed predecessor — "(formerly OLS)", "erstwhile", "part of the __ group".
+  | "address-cluster" // Another company at the subject's registered address.
+  | "founder-linked"; // The founder of a linked entity — often no longer on any board.
+
+/**
+ * One entity or person brought into the subject's relationship map, and how it
+ * was found. This is the *scope checklist* a manual governance check writes out
+ * before it starts searching — every node, with the discovery method beside it —
+ * so a clean linked entity still appears (as cleared), rather than a reader
+ * being unable to tell "checked and clear" from "never looked at". Adverse
+ * material that attaches to a node lives in `RelatedEntityFinding`; this records
+ * the node itself.
+ */
+export interface LinkedEntity {
+  /** The company or person's name, in its most complete spelling. */
+  name: string;
+  kind: "company" | "person";
+  /** How this node was reached. */
+  linkType: LinkType;
+  /** The path from the subject — the people/entities that connect it. */
+  via: string[];
+  /** The register's standing, for a company node ("Strike Off", "Active"). */
+  status?: string;
+  /** Distance from the subject: 1 = directly linked, 2 = via a linked entity. */
+  hop: number;
+  /** A short, source-grounded note on why it is here (e.g. the lineage phrase
+   *  the company's own site used), kept verbatim so nothing is paraphrased. */
+  note?: string;
+  /** The source URL the link was read from, where there is one. */
+  url?: string;
+}
+
 /** The diligence outcome for a single person on (or named alongside) the board. */
 export interface RelatedEntityFinding {
   /** The related company the adverse material names. */
@@ -268,6 +312,14 @@ export interface RelatedEntityFinding {
   title: string;
   url?: string;
   snippet?: string;
+  /** How this entity entered scope. Absent on runs recorded before the
+   *  relationship map existed — read as "directorship", the only path there
+   *  was then. */
+  linkType?: LinkType;
+  /** Whether the adverse material names a company or an individual (a founder). */
+  kind?: "company" | "person";
+  /** Distance from the subject: 1 = directly linked, 2 = via a linked entity. */
+  hop?: number;
 }
 
 export interface PersonDiligence {
@@ -324,6 +376,11 @@ export interface Run {
    *  live — an enforcement case at a related entity reaches the subject
    *  through its people, not through its name. */
   related?: RelatedEntityFinding[];
+  /** Every entity and person the relationship map brought into scope, with how
+   *  each was found — the written checklist a governance check opens with. Holds
+   *  clean linked entities too, so the report can show what it screened and
+   *  found clear rather than leaving a reader to guess it was skipped. */
+  linked?: LinkedEntity[];
   /** The red-flag keywords this run was screened against, recorded so the
    *  brief can state what was checked and found clear — a manual governance
    *  check always closes with that sentence, and its absence reads as "not

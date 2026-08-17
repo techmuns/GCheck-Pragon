@@ -400,23 +400,37 @@ function NetworkBlock({ network }: { network: PrintNetwork }) {
   );
 }
 
-/** Adverse material at companies linked through the board — one hop out. The
- *  `via` line is the point: it names the person the risk travels through. */
+/** The relationship map: every entity and person reached, how it was reached
+ *  (the link type), and what is there — with an indirect exposure graded down.
+ *  The `via` line names the path the risk travels. */
 function RelatedBlock({ rows }: { rows: PrintBrief["related"] }) {
   if (rows.length === 0) return null;
+  const dot: Record<PrintBrief["related"][number]["flag"], string> = {
+    red: "pb-bg-red",
+    amber: "pb-bg-amber",
+    green: "pb-bg-green",
+    neutral: "pb-bg-neutral",
+  };
   return (
     <section className="pb-flow-section">
-      <div className="pb-flow-head">Related Entities — Adverse Material</div>
+      <div className="pb-flow-head">
+        Relationship Map
+        <span className="pb-flow-head-meta">How each entity is tied, and what is there</span>
+      </div>
       <ul className="pb-net">
         {rows.map((r, i) => (
           <li key={i} className="pb-net-row">
-            <span className="pb-dot pb-bg-amber" />
+            <span className={`pb-dot ${dot[r.flag]}`} />
             <div>
               <span className="pb-net-co">{r.entity}</span>
+              {r.kind === "person" && <span className="pb-net-flag">person</span>}
               {r.status && /strike|liquidat|dissolv|defunct|dormant/i.test(r.status) && (
                 <span className="pb-net-flag">{r.status}</span>
               )}
-              <div className="pb-net-dirs">{r.title}</div>
+              <div className="pb-net-dirs">
+                {r.linkType}
+                {r.indirect ? " · indirect exposure" : ""} — {r.title}
+              </div>
               <div className="pb-net-dirs">Linked via {r.via}</div>
             </div>
           </li>

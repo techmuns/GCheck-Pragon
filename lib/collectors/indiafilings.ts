@@ -715,19 +715,41 @@ async function companyRun(
     };
   }
 
-  const hits: RawHit[] = record.directors.map((d) => ({
-    title: `${d.name}${d.din ? ` — DIN ${d.din}` : ""}`,
-    url: record.url,
-    entity: record.name,
-    extra: {
-      category: "director",
-      name: d.name,
-      din: d.din,
-      company: record.name,
-      cin: record.cin,
-      tenure: d.since,
+  // The company's own master record — carried so the relationship map can read
+  // the registered address (for co-located companies) and the incorporation date
+  // (to test a "since 1998" claim against a 2020 incorporation). It has no
+  // matched keyword and no governance flag, so the brief assembler passes over it
+  // rather than rendering it as a finding.
+  const hits: RawHit[] = [
+    {
+      title: `${record.name}${record.cin ? ` — CIN ${record.cin}` : ""}`,
+      url: record.url,
+      entity: record.name,
+      extra: {
+        category: "company-master",
+        name: record.name,
+        cin: record.cin,
+        status: record.status,
+        address: record.address,
+        incorporatedOn: record.incorporatedOn,
+        roc: record.roc,
+        listing: record.listing,
+      },
     },
-  }));
+    ...record.directors.map((d) => ({
+      title: `${d.name}${d.din ? ` — DIN ${d.din}` : ""}`,
+      url: record.url,
+      entity: record.name,
+      extra: {
+        category: "director",
+        name: d.name,
+        din: d.din,
+        company: record.name,
+        cin: record.cin,
+        tenure: d.since,
+      },
+    })),
+  ];
 
   if (record.status && ADVERSE_STATUS.test(record.status)) {
     hits.push({
