@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getRun } from "@/lib/store";
+import { findRun } from "@/lib/historyServer";
 import { launchBrowser } from "@/lib/collectors/browser";
 
 export const dynamic = "force-dynamic";
@@ -18,7 +18,9 @@ function fileName(company: string, onePager: boolean): string {
 // media and exports it, so the file is byte-for-byte the on-screen one-page
 // A4-portrait brief (components/BriefPrint), not a second layout.
 export async function GET(req: NextRequest, { params }: { params: { id: string } }) {
-  const run = getRun(params.id);
+  // Live or saved: a brief opened from the shared history downloads exactly as
+  // one just run does, because the print page resolves the run the same way.
+  const run = (await findRun(params.id))?.run;
   if (!run) {
     return NextResponse.json({ error: "Run not found." }, { status: 404 });
   }

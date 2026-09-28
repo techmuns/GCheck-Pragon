@@ -46,7 +46,9 @@ export async function saveConfig(config: AppConfig): Promise<void> {
 // ── Run store (in-memory) ──────────────────────────────────────────────────
 // Held on globalThis so every route bundle and the fire-and-forget workflow
 // share one instance (Next.js gives separate route handlers separate module
-// instances otherwise). Persistence to a DB is the production swap.
+// instances otherwise). This is the live run, while it is being worked on; the
+// durable record of every run, once it ends, is the shared history
+// (lib/historyServer.ts).
 
 interface RunStore {
   runs: Map<string, Run>;
@@ -65,7 +67,10 @@ const MAX_RUNS = 100;
 
 function newId(): string {
   store.seq += 1;
-  return `run_${Date.now().toString(36)}_${store.seq}`;
+  // The random tail is for the shared history, which outlives this process: a
+  // restart resets the counter, and an id minted twice would file one run's
+  // brief under another's row.
+  return `run_${Date.now().toString(36)}_${store.seq}${Math.random().toString(36).slice(2, 6)}`;
 }
 
 export function createRun(subject: Subject, progressSeed: Run["progress"]): Run {

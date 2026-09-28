@@ -26,20 +26,23 @@
     "check:relevance": "tsx scripts/check-relevance.mts",
     "check:archive": "tsx scripts/check-archive.mts",
     "check:history": "tsx scripts/check-history-store.mts",
+    "check:shared-history": "tsx scripts/check-shared-history.mts",
     "healthcheck:llm": "node scripts/llm-healthcheck.mjs",
     "test:llm": "node scripts/test-bedrock-transport.mjs",
-    "test": "npm run check:keywords && npm run check:attribution && npm run check:clarifications && npm run check:search && npm run check:host-token && npm run check:firecrawl && npm run check:entity && npm run check:judgment && npm run check:substance && npm run check:relevance && npm run check:related && npm run check:relationships && npm run check:golden && npm run check:archive && npm run check:history && npm run test:llm"
+    "test": "npm run check:keywords && npm run check:attribution && npm run check:clarifications && npm run check:search && npm run check:host-token && npm run check:firecrawl && npm run check:entity && npm run check:judgment && npm run check:substance && npm run check:relevance && npm run check:related && npm run check:relationships && npm run check:golden && npm run check:archive && npm run check:history && npm run check:shared-history && npm run test:llm"
   },
   "dependencies": {
     "html-to-image": "^1.11.13",
     "next": "14.2.5",
     "openai": "^4.56.0",
+    "pg": "^8.23.0",
     "playwright": "^1.45.0",
     "react": "18.3.1",
     "react-dom": "18.3.1"
   },
   "devDependencies": {
     "@types/node": "20.14.10",
+    "@types/pg": "^8.23.1",
     "@types/react": "18.3.3",
     "@types/react-dom": "18.3.0",
     "autoprefixer": "10.4.19",

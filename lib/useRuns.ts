@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiUrl, authHeaders, jsonAuthHeaders } from "./api";
 import { useHostContext } from "@/hooks/useHostContext";
-import { recordError, recordFinish, recordServerId, recordStart, recordUnknown } from "./archiveStore";
+import { historyIdentity, refreshHistorySoon } from "./historyClient";
 import { displayName } from "./directorId";
 import type { Run, Subject } from "./types";
 
@@ -136,6 +136,10 @@ export interface UseRuns {
   ) => void;
   /** Show a run. Passing null shows the search form without touching anything. */
   select: (key: string | null) => void;
+  /** Follow a run already in flight on the server — one a colleague started,
+   *  or one this tab closed — as though it had been started here. Returns the
+   *  key it is tracked under; a run already on the rail is simply selected. */
+  attach: (serverId: string, subject: Subject, startedAt: number) => string;
   /** Stop tracking a run in the UI. The server keeps working; this is a tab
    *  close, not a cancel. */
   close: (key: string) => void;
@@ -189,16 +193,9 @@ export function useRuns(): UseRuns {
             headers: authHeaders(tokenRef.current),
           });
           if (!res.ok) return null;
+          // How the run ended is the server's to record, and it has — whether
+          // or not this tab was open to see it.
           const run: Run = await res.json();
-          // A run that ended while the tab was shut is recorded here — this is
-          // the only place that ending is ever observed. `recordFinish` is a
-          // no-op for a run already saved, so the re-attach (which runs on
-          // every mount, not only after a crash) costs nothing on a revisit.
-          // The failure branch matters as much: without it a run that errored
-          // overnight sits in history claiming to be running, and the staleness
-          // heuristic eventually relabels it as one nobody ever saw the end of.
-          if (run.status === "complete") void recordFinish(s.key, run, s.startedAt);
-          else if (run.status === "error") recordError(s.key, run.error ?? "The pre-screen failed.");
           return {
             key: s.key,
             serverId: s.serverId,
@@ -245,21 +242,17 @@ export function useRuns(): UseRuns {
       await Promise.all(
         live.map(async (t) => {
           const key = t.key;
+          // Only this tab's view of the run. The shared history is written by
+          // the server, which knows how the run actually ended — a poll losing
+          // contact is not the run failing, and must not be recorded as one.
           const fail = (message: string) => {
-            // History records what the client actually saw. `recordError`
-            // refuses to downgrade a run already archived, so a poll losing
-            // contact with a server that has moved on cannot relabel a
-            // successful run as a failure.
-            recordError(key, message);
             patch(key, { phase: "error", error: message });
           };
 
           if (Date.now() - t.startedAt > RUN_TIMEOUT_MS) {
             // This browser's patience running out is not the run failing. The
-            // server may well still be working, so history records that it
-            // stopped watching rather than inventing a failure and a finish
-            // time for a run that has neither.
-            recordUnknown(key);
+            // server may well still be working, and will record the ending
+            // when there is one.
             patch(key, {
               phase: "error",
               error: "This pre-screen is taking longer than expected. Please run it again.",
@@ -289,14 +282,14 @@ export function useRuns(): UseRuns {
             const subject = run.subject ?? t.subject;
 
             if (run.status === "complete") {
-              // The one place a live finish is recorded. `recordFinish` guards
-              // itself against a second call, so a tick that fires before the
-              // phase patch has committed costs one write, not two.
-              void recordFinish(key, run, t.startedAt);
+              // The server has recorded the finish in the shared history, or is
+              // a moment from it. Asked for a little after, so the row everyone
+              // sees has its verdict by the time this one is read.
+              refreshHistorySoon(1500);
               // Only a run that finished out of sight earns an attention dot.
               patch(key, { run, subject, phase: "done", seen: activeRef.current === key });
             } else if (run.status === "error") {
-              recordError(key, run.error ?? "The pre-screen failed.");
+              refreshHistorySoon(1500);
               patch(key, { run, subject, phase: "error", error: run.error ?? "The pre-screen failed." });
             } else {
               patch(key, { run, subject, phase: "running" });
@@ -344,37 +337,40 @@ export function useRuns(): UseRuns {
       setRuns((prev) => (opts.parentKey ? insertUnderParent(prev, fresh, opts.parentKey) : promote(prev, fresh)));
       if (!opts.keepFocus) setActiveKey(key);
 
-      // Recorded the moment it starts, and recorded with the raw query — the
-      // DIN-decorated string, not the display name — so "run again" re-runs the
-      // same person rather than falling back to their name and picking up
-      // whoever else shares it. A run that never gets a server id still leaves
-      // a row saying it was attempted.
-      recordStart({
-        id: key,
-        rawQuery: company,
-        subject,
-        startedAt: fresh.startedAt,
-        parentId: opts.parentKey,
-        showInRecent: !opts.skipHistory,
-      });
+      // The server writes the shared history's row as it accepts the run, so
+      // what it needs for that row travels with the request: the raw query —
+      // the DIN-decorated string, not the display name — so "run again" re-runs
+      // the same person rather than whoever else shares the name; the run this
+      // one was picked off, so the list can nest it; whether it belongs on the
+      // front page's recent list; and who started it.
+      const parentId = opts.parentKey
+        ? runsRef.current.find((t) => t.key === opts.parentKey)?.serverId
+        : undefined;
 
       void (async () => {
         try {
           const res = await fetch(apiUrl("/api/research"), {
             method: "POST",
             headers: jsonAuthHeaders(tokenRef.current),
-            body: JSON.stringify({ type, company, promoters, ticker }),
+            body: JSON.stringify({
+              type,
+              company,
+              promoters,
+              ticker,
+              parentId,
+              showInRecent: !opts.skipHistory,
+              by: historyIdentity() ?? undefined,
+            }),
           });
           if (!res.ok) {
             const body = await res.json().catch(() => ({}));
             throw new Error(body.error ?? "Could not start the pre-screen.");
           }
           const { id } = await res.json();
-          recordServerId(key, id);
           patch(key, { serverId: id, phase: "running" });
+          refreshHistorySoon();
         } catch (e) {
           const message = e instanceof Error ? e.message : "Something went wrong.";
-          recordError(key, message);
           patch(key, { phase: "error", error: message });
         }
       })();
@@ -408,22 +404,41 @@ export function useRuns(): UseRuns {
       }
     }
 
-    // Closing stops watching, not running — so a run still in flight is
-    // recorded as exactly that. Left alone its history row would sit at
-    // "running" until the staleness heuristic relabelled it as one that never
-    // landed, which is the opposite of what the close button's own tooltip
-    // promises. History can still ask the server for it later.
-    for (const t of runsRef.current) {
-      if (doomed.has(t.key) && (t.phase === "starting" || t.phase === "running")) recordUnknown(t.key);
-    }
-
+    // Closing stops watching, not running. The server keeps working and
+    // records the ending in the shared history, where anyone can open it.
     setRuns((prev) => prev.filter((t) => !doomed.has(t.key)));
     setActiveKey((cur) => (cur && doomed.has(cur) ? null : cur));
     for (const k of doomed) delete failures.current[k];
   }, []);
 
+  const attach = useCallback(
+    (serverId: string, subject: Subject, startedAt: number): string => {
+      const have = runsRef.current.find((t) => t.serverId === serverId);
+      if (have) {
+        select(have.key);
+        return have.key;
+      }
+      const key = newKey();
+      const tracked: TrackedRun = {
+        key,
+        serverId,
+        subject,
+        run: null,
+        // The poll picks it up on its next tick and takes it from there —
+        // including to "done", or to the 404 of a run the server no longer has.
+        phase: "running",
+        startedAt: Number.isFinite(startedAt) ? startedAt : Date.now(),
+        seen: true,
+      };
+      setRuns((prev) => promote(prev, tracked));
+      setActiveKey(key);
+      return key;
+    },
+    [select],
+  );
+
   const active = runs.find((t) => t.key === activeKey) ?? null;
-  return { runs, active, activeKey, start, select, close };
+  return { runs, active, activeKey, start, select, attach, close };
 }
 
 /**

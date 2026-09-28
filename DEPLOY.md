@@ -8,7 +8,9 @@ host. Three hard requirements:
 - **Playwright + Chromium** for the PrivateCircle / CIBIL collectors (needs a
   full OS, not an edge isolate)
 - **Filesystem + in-memory state** — config is written to `data/config.json`
-  and runs are held in memory, so it needs one persistent Node process
+  and runs are held in memory, so it needs one persistent Node process (the
+  shared history of finished runs goes to Postgres via `DATABASE_URL` — see
+  "Note on persistence")
 - **Long-running background jobs** — the research workflow runs after the
   request returns
 
@@ -176,6 +178,31 @@ env:
 `data/config.json` (admin edits) lives on the container's local disk and is
 **ephemeral** — it resets on redeploy. For durable config across deploys, mount
 a volume at `/app/data`, or move config to a database (a small future step).
+
+### The shared history needs a database
+
+History is shared: every run anyone makes, with its finished brief, is recorded
+on the server and shown to everyone (History screen, the front page's recent
+list, "Open", PDF downloads). Where it is kept depends on one variable:
+
+| Setting | Where the record lives | Survives a redeploy? |
+| --- | --- | --- |
+| `DATABASE_URL=postgres://…` | Postgres (Render Postgres, Neon, Supabase…) | **Yes** |
+| `HISTORY_DIR=/var/data/history` | a mounted persistent disk | Yes |
+| neither | `data/history` on the container's own disk | **No** — wiped by every deploy and idle restart on Render's free plan |
+
+Set `DATABASE_URL` on the **Render** service (Environment tab). The tables are
+created on first use. On Render, create a Postgres instance and use its
+**Internal Database URL**. For Supabase's pooler, also set `DATABASE_SSL=no-verify`
+(its certificate is signed by Supabase's own CA).
+
+`/api/health` → `history` says which store is in use, whether it is durable,
+and the last error if writes are failing. Without a database, the History
+screen itself shows a notice that the record resets.
+
+Browsers that used Paragon before the history was shared upload the runs they
+hold, briefs included, the first time they load the new version, so nobody's
+past work is lost in the move.
 
 ## Note on `MUNSHOT_TOKEN`
 

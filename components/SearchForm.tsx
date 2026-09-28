@@ -42,9 +42,9 @@ export default function SearchForm({
   // exchange-filings lookup, and is cleared the moment the text is edited by
   // hand so a stale ticker can never attach to a different company.
   const [ticker, setTicker] = useState<string | undefined>();
-  // The five most recent distinct subjects, off the same record the History
-  // screen reads. The hook handles the read-after-mount, and keeps this list in
-  // step as runs land rather than freezing it at whatever was there on mount.
+  // The five most recent distinct subjects anyone has run, off the same shared
+  // record the History screen reads — less the ones this person took off their
+  // own list. The hook keeps it in step as runs land, colleagues' included.
   const { recent, entries, hide } = useArchive();
   // The same figure the rail's badge shows — both are links to the same screen,
   // and quoting two different numbers for it is a small lie about what is there.
@@ -182,6 +182,7 @@ export default function SearchForm({
                         unable to answer the one question asked of it. */}
                     <span className="tabular mt-0.5 block truncate text-[11px] text-ink-secondary/85">
                       {formatGenerated(r.startedAt)}
+                      {r.by ? ` · ${r.by}` : ""}
                       {r.outcome === "error"
                         ? " · couldn’t finish"
                         : r.verdict
@@ -198,14 +199,15 @@ export default function SearchForm({
                 </button>
                 <button
                   type="button"
-                  // Takes the subject off this short list only. The run itself
-                  // stays in History — this button has always been a tidy-up,
-                  // and it must not quietly become the thing that destroys the
-                  // only remaining copy of a brief.
+                  // Takes the subject off this person's short list only. The run
+                  // itself stays in the shared History, and on everyone else's
+                  // list — this button has always been a tidy-up, and on a
+                  // shared record it must not become a way to hide a colleague's
+                  // work from them.
                   onClick={() => hide(r.id)}
                   className="shrink-0 rounded-md px-1.5 py-1 text-[15px] leading-none text-navy-primary/40 transition hover:bg-coral/10 hover:text-coral"
-                  aria-label={`Take ${r.company} off recent searches — it stays in History`}
-                  title="Take off this list — it stays in History"
+                  aria-label={`Take ${r.company} off your recent searches — it stays in History`}
+                  title="Take off your list — it stays in History"
                 >
                   ×
                 </button>

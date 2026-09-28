@@ -30,3 +30,6 @@ next-env.d.ts
 
 # local run data (config is regenerated from defaults)
 /data/config.json
+
+# the shared history, when no database is configured (lib/historyServer.ts)
+/data/history/

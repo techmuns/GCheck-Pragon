@@ -15,13 +15,24 @@ import {
 import { getRecentSearches } from "./history";
 import type { Run } from "./types";
 
-// ── Where the history is actually kept ───────────────────────────────────────
-// In this browser, on this device. Nowhere else, and that is a decision rather
-// than an omission: the server's run store is a `globalThis` Map (lib/store.ts)
-// that a redeploy wipes, the free instance has no persistent disk, and the
-// static-export build ships the UI with no API origin at all. There is no
-// durable server tier to write to without adding a database, so the record that
-// survives is the one the browser holds.
+// ── Superseded: the per-browser history ──────────────────────────────────────
+// The history is shared now — kept on the server, read by everyone who uses
+// Paragon (lib/historyServer.ts, lib/historyClient.ts). Nothing in the app
+// writes here any more.
+//
+// This module survives because every browser that used the old version still
+// holds its runs here, and those runs are the only record of that work. The
+// shared-history client reads them — the index with `readHistory`, the saved
+// briefs with `loadArchived` — and uploads what the server does not have, once.
+// The device copy is left as it is: it is the fallback if an upload never
+// lands, and "Open" on a brief the server has no copy of still finds it here.
+//
+// What follows is the store as it was, kept whole so the carry-over reads
+// exactly what the old version wrote.
+//
+// It was kept in this browser, on this device, because at the time there was
+// no durable server tier to write to — the server's run store is a
+// `globalThis` Map (lib/store.ts) that a redeploy wipes.
 //
 // It is held in two places, for two different reasons:
 //

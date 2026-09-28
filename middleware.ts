@@ -11,7 +11,8 @@ const ALLOW_ORIGIN = process.env.CORS_ALLOW_ORIGIN || "*";
 function corsHeaders(): Record<string, string> {
   return {
     "Access-Control-Allow-Origin": ALLOW_ORIGIN,
-    "Access-Control-Allow-Methods": "GET,POST,PUT,OPTIONS",
+    // DELETE is how a run is taken out of the shared history.
+    "Access-Control-Allow-Methods": "GET,POST,PUT,DELETE,OPTIONS",
     // Authorization carries the Munshot session token the host hands the
     // dashboard. Without it here the preflight refuses every authenticated
     // call in the hybrid deploy, and the sources fall back to the environment

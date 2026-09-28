@@ -96,6 +96,24 @@ export const env = {
   // which key is present, Bedrock first". Set LLM_PROVIDER=openai to put
   // OpenAI back in front.
   llmProvider: (process.env.LLM_PROVIDER || "").trim().toLowerCase(),
+
+  // The shared history — every run anyone makes, and its brief
+  // (lib/historyServer.ts). DATABASE_URL is a Postgres connection string
+  // (Render Postgres, Neon, Supabase) and makes the record durable. Without it
+  // the record is kept on this server's own disk: under HISTORY_DIR when set —
+  // a mounted persistent disk — or data/history, which Render's free plan
+  // wipes on every deploy and restart. DATABASE_SSL=no-verify encrypts without
+  // verifying the certificate, for Supabase's pooler, which presents one signed
+  // by its own CA.
+  get databaseUrl(): string | undefined {
+    return process.env.DATABASE_URL?.trim() || undefined;
+  },
+  get databaseSsl(): string {
+    return (process.env.DATABASE_SSL || "").trim().toLowerCase();
+  },
+  get historyDir(): string | undefined {
+    return process.env.HISTORY_DIR?.trim() || undefined;
+  },
 };
 
 export function hasOpenAI(): boolean {

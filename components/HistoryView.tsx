@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { severityStyle } from "./severity";
 import { countSearches, subjectKey, unresolved, type ArchiveEntry } from "@/lib/archive";
 import { formatGenerated } from "@/lib/printBrief";
@@ -9,9 +9,11 @@ import type { Severity } from "@/lib/types";
 
 // ── Everything that has been run ─────────────────────────────────────────────
 // The front page keeps five recent subjects; this is the record. Every
-// pre-screen, newest first, with the date and time it was started, what it
-// concluded, and how long it took — grouped by day, because "what did we look
-// at on Tuesday" is how anyone actually asks.
+// pre-screen anyone using Paragon has run, newest first, with who ran it, the
+// date and time it was started, what it concluded, and how long it took —
+// grouped by day, because "what did we look at on Tuesday" is how anyone
+// actually asks. The record is shared (lib/historyServer.ts): a colleague's
+// run is here the moment it starts, and opens exactly as one's own does.
 //
 // It is a state of the page rather than a route on purpose. The poll that
 // advances every run in flight is an interval owned by the front page's mount
@@ -46,23 +48,40 @@ const VERDICT_FILTERS: Severity[] = ["red", "amber", "clear", "info"];
 
 interface Props {
   entries: ArchiveEntry[];
+  /** Rows in the whole shared record; `entries` is the newest of them. */
+  total: number;
+  status: "loading" | "ready" | "unavailable";
+  /** Whether the record survives a redeploy. Null until the server has said. */
+  durable: boolean | null;
+  /** Why the last refresh failed, when it did. */
+  loadError?: string;
   opening: string | null;
   onRunAgain: (rawQuery: string, promoters: string[], type: "company" | "director", ticker?: string) => void;
   onOpen: (id: string) => void;
+  /** Follow a run still in flight — anyone's. */
+  onWatch: (entry: ArchiveEntry) => void;
   onDelete: (id: string) => void;
-  onClear: () => void;
   onExport: () => void;
   onImport: (raw: string) => void;
   notice?: string | null;
 }
 
+// There is no "Clear all". It made sense for a list only its own browser could
+// see; on a record the whole team reads, it is two presses from erasing every
+// colleague's work. Rows are deleted one at a time, and each says it is for
+// everyone.
+
 export default function HistoryView({
   entries,
+  total,
+  status,
+  durable,
+  loadError,
   opening,
   onRunAgain,
   onOpen,
+  onWatch,
   onDelete,
-  onClear,
   onExport,
   onImport,
   notice,
@@ -70,10 +89,6 @@ export default function HistoryView({
   const [query, setQuery] = useState("");
   const [verdicts, setVerdicts] = useState<Set<Severity>>(new Set());
   const [range, setRange] = useState<Range>("all");
-  /** Clear-all asks twice rather than throwing a browser dialog at the reader —
-   *  the second press within a few seconds is the confirmation. */
-  const [confirming, setConfirming] = useState(false);
-  const confirmTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fileInput = useRef<HTMLInputElement | null>(null);
 
   const filtered = useMemo(() => {
@@ -133,26 +148,14 @@ export default function HistoryView({
     });
   }
 
-  function clearAll(): void {
-    if (!confirming) {
-      setConfirming(true);
-      if (confirmTimer.current) clearTimeout(confirmTimer.current);
-      confirmTimer.current = setTimeout(() => setConfirming(false), 4000);
-      return;
-    }
-    if (confirmTimer.current) clearTimeout(confirmTimer.current);
-    setConfirming(false);
-    onClear();
-  }
-
   return (
     <div className="no-print card-surface fade-in mx-auto w-full max-w-3xl p-6 sm:p-8">
       <div className="mb-5 flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
         <div>
           <div className="eyebrow mb-1">History</div>
-          <h1 className="font-display text-[26px] leading-tight text-navy-deep">Everything you’ve run</h1>
+          <h1 className="font-display text-[26px] leading-tight text-navy-deep">Everything the team has run</h1>
           <p className="mt-1 text-[13.5px] text-ink-secondary">
-            Every pre-screen started in this browser, newest first, with the date and time it was run.
+            Every pre-screen anyone using Paragon has started, newest first, with who ran it and when.
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-3 pt-1">
@@ -170,16 +173,6 @@ export default function HistoryView({
             className="text-[12px] font-medium text-navy-primary transition hover:text-navy-deep"
           >
             Import
-          </button>
-          <button
-            type="button"
-            onClick={clearAll}
-            disabled={entries.length === 0}
-            className={`text-[12px] font-medium transition disabled:opacity-40 ${
-              confirming ? "text-coral" : "text-navy-primary hover:text-navy-deep"
-            }`}
-          >
-            {confirming ? "Clear all — press again" : "Clear all"}
           </button>
           <input
             ref={fileInput}
@@ -199,6 +192,23 @@ export default function HistoryView({
       {notice && (
         <p className="mb-4 rounded-lg bg-ice px-3 py-2 text-[12.5px] text-ink-primary" role="status">
           {notice}
+        </p>
+      )}
+
+      {/* A list that stopped refreshing says so — otherwise a colleague's run
+          that never appears reads as a run nobody made. */}
+      {status === "ready" && loadError && (
+        <p className="mb-4 rounded-lg bg-ice px-3 py-2 text-[12px] text-ink-secondary" role="status">
+          Couldn’t refresh the shared history ({loadError}) — showing what was last loaded. It will keep trying.
+        </p>
+      )}
+
+      {/* Said plainly where the record is read: a history that the next deploy
+          erases must never pass for one that holds. */}
+      {durable === false && (
+        <p className="mb-4 rounded-lg bg-ice px-3 py-2 text-[12px] leading-relaxed text-ink-secondary" role="status">
+          This history is shared, but the server is keeping it on a disk that a restart or redeploy erases. Ask
+          whoever runs Paragon to connect a database (DATABASE_URL) so it holds.
         </p>
       )}
 
@@ -260,13 +270,21 @@ export default function HistoryView({
             : `${entries.length} run${entries.length === 1 ? "" : "s"} · ${countSearches(entries)} search${
                 countSearches(entries) === 1 ? "" : "es"
               }`}
+          {total > entries.length && ` · the newest ${entries.length} of ${total}`}
         </p>
       )}
 
-      {entries.length === 0 ? (
+      {entries.length === 0 && status === "loading" ? (
+        <p className="mt-4 text-[13px] leading-relaxed text-ink-secondary/80">Loading the shared history…</p>
+      ) : entries.length === 0 && status === "unavailable" ? (
         <p className="mt-4 text-[13px] leading-relaxed text-ink-secondary/80">
-          Nothing here yet. Every pre-screen you run is kept on this device, with the date and time it was run, so
-          you can re-open it or run it again later.
+          Couldn’t load the shared history{loadError ? ` — ${loadError}` : ""}. The server may still be waking up;
+          this will try again on its own.
+        </p>
+      ) : entries.length === 0 ? (
+        <p className="mt-4 text-[13px] leading-relaxed text-ink-secondary/80">
+          Nothing here yet. Every pre-screen anyone runs is kept here, with who ran it and when, so the whole team can
+          re-open it or run it again later.
         </p>
       ) : filtered.length === 0 ? (
         <p className="mt-4 text-[13px] leading-relaxed text-ink-secondary/80">
@@ -292,6 +310,7 @@ export default function HistoryView({
                   opening={opening === e.id}
                   onRunAgain={() => onRunAgain(e.rawQuery, e.promoters, e.type, e.ticker)}
                   onOpen={() => onOpen(e.id)}
+                  onWatch={() => onWatch(e)}
                   onDelete={() => onDelete(e.id)}
                 />
               ))}
@@ -301,9 +320,9 @@ export default function HistoryView({
       )}
 
       <p className="mt-7 border-t border-navy-primary/8 pt-3 text-[11px] leading-relaxed text-ink-secondary/70">
-        Kept in this browser on this device — the list in local storage, the saved briefs in IndexedDB. Nothing is
-        stored on the server, so clearing site data erases this, and another laptop has its own. Export writes the
-        whole record, briefs included, to a file you can import anywhere.
+        Shared by everyone who uses Paragon and kept on the server, briefs included — any run here opens on any
+        device. Deleting a run removes it for everyone. Runs this browser recorded before the history was shared are
+        added to it automatically. Export writes the whole record to a file; Import adds a file’s runs to it.
       </p>
     </div>
   );
@@ -316,6 +335,7 @@ function Row({
   opening,
   onRunAgain,
   onOpen,
+  onWatch,
   onDelete,
 }: {
   entry: ArchiveEntry;
@@ -325,10 +345,35 @@ function Row({
   opening: boolean;
   onRunAgain: () => void;
   onOpen: () => void;
+  onWatch: () => void;
   onDelete: () => void;
 }) {
   const stale = unresolved(e);
   const failed = e.outcome === "error";
+  const inFlight = e.outcome === "running" && !stale && Boolean(e.serverId);
+  /** Delete asks twice rather than throwing a browser dialog — the second press
+   *  within a few seconds is the confirmation. A shared record deserves the
+   *  pause: the run goes for everyone, not just from this screen. */
+  const [confirming, setConfirming] = useState(false);
+  const confirmTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (confirmTimer.current) clearTimeout(confirmTimer.current);
+    },
+    [],
+  );
+
+  function remove(): void {
+    if (!confirming) {
+      setConfirming(true);
+      if (confirmTimer.current) clearTimeout(confirmTimer.current);
+      confirmTimer.current = setTimeout(() => setConfirming(false), 4000);
+      return;
+    }
+    if (confirmTimer.current) clearTimeout(confirmTimer.current);
+    setConfirming(false);
+    onDelete();
+  }
 
   // Second line: what it said, when, and what it cost. The status fragment
   // comes first because on a row that did not land it is the only true thing.
@@ -338,9 +383,9 @@ function Row({
       ? // Carried over from the old recent-search list, which kept a name and a
         // time and nothing else. Saying the tab stopped watching would be a
         // story about a run nothing was ever recorded about.
-        "from your earlier recent searches — no outcome was kept"
+        "from an earlier recent-search list — no outcome was kept"
       : stale
-        ? "we don’t know how this one ended — this tab stopped watching it"
+        ? "we don’t know how this one ended — nobody saw it finish"
         : e.outcome === "running"
           ? "running now"
           : e.verdict
@@ -348,6 +393,7 @@ function Row({
             : "finished";
 
   const parts = [formatGenerated(e.startedAt), said];
+  if (e.by) parts.splice(1, 0, `by ${e.by}`);
   if (e.outcome === "complete") {
     if (e.durationMs !== undefined) parts.push(`took ${clock(e.durationMs)}`);
     if (e.sourcesTotal > 0) parts.push(`${e.sourcesDone} of ${e.sourcesTotal} sources`);
@@ -407,14 +453,24 @@ function Row({
             {e.outcome === "complete" && !e.hasBody && (
               <span className="mt-0.5 block text-[11px] italic text-ink-secondary/70">
                 {e.serverId
-                  ? "The saved copy was cleared to make room — Open will try the server, or run it again."
-                  : "The saved copy was cleared to make room — run it again to rebuild it."}
+                  ? "No saved copy of this brief was kept — Open will try the server, or run it again."
+                  : "No saved copy of this brief was kept — run it again to rebuild it."}
               </span>
             )}
           </span>
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
+          {/* A run still going is followed live, whoever started it. */}
+          {inFlight && (
+            <button
+              type="button"
+              onClick={onWatch}
+              className="rounded-lg border border-[rgba(23,43,77,0.14)] bg-white px-3 py-1.5 text-[12px] font-medium text-navy-primary transition hover:bg-ice"
+            >
+              Watch
+            </button>
+          )}
           {e.outcome === "complete" && (e.hasBody || e.serverId) && (
             <button
               type="button"
@@ -434,12 +490,20 @@ function Row({
           </button>
           <button
             type="button"
-            onClick={onDelete}
-            className="rounded-md px-1.5 py-1 text-[15px] leading-none text-navy-primary/40 transition hover:bg-coral/10 hover:text-coral"
-            aria-label={`Delete the ${e.company} run of ${formatGenerated(e.startedAt)} from history`}
-            title="Delete this run from history"
+            onClick={remove}
+            className={
+              confirming
+                ? "rounded-md px-1.5 py-1 text-[11.5px] font-semibold leading-none text-coral transition hover:bg-coral/10"
+                : "rounded-md px-1.5 py-1 text-[15px] leading-none text-navy-primary/40 transition hover:bg-coral/10 hover:text-coral"
+            }
+            aria-label={
+              confirming
+                ? `Press again to delete the ${e.company} run for everyone`
+                : `Delete the ${e.company} run of ${formatGenerated(e.startedAt)} from the shared history`
+            }
+            title={confirming ? "Press again — this deletes it for everyone" : "Delete this run for everyone"}
           >
-            ×
+            {confirming ? "Delete for everyone?" : "×"}
           </button>
         </div>
       </div>

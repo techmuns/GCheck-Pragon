@@ -34,6 +34,14 @@ services:
         sync: false
       - key: OPENAI_MODEL
         value: gpt-4o-mini
+      # ── Shared history (every run anyone makes, and its brief) ───────────
+      # A Postgres connection string — use the Internal Database URL of a
+      # Render Postgres instance, or a Neon/Supabase URL. Without it the
+      # history is kept on this container's disk, which the free plan wipes on
+      # every deploy and idle restart; /api/health → history says which is in
+      # use. For Supabase's pooler also set DATABASE_SSL=no-verify.
+      - key: DATABASE_URL
+        sync: false
       # Web search, the news deep dive, AND the article reader all ride this one
       # token. It is a Munshot *user session JWT* and it expires — keep
       # SERPAPI_KEY (or GOOGLE_API_KEY + GOOGLE_CX) set alongside it so search

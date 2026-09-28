@@ -19,12 +19,23 @@ import { countSearches } from "@/lib/archive";
 import { formatSuggestion } from "@/lib/directorId";
 
 export default function Home() {
-  const { runs, active, activeKey, start, select, close } = useRuns();
+  const { runs, active, activeKey, start, select, attach, close } = useRuns();
   // What the host is looking at. The ticker seeds the search box (below); the
   // session token is what every API call is authenticated with, threaded
   // through useRuns and the widgets that fetch.
   const { session, ticker, tickerCompany } = useHostContext();
-  const { entries, opening, open, remove, clear, exportJson, importJson } = useArchive();
+  const {
+    entries,
+    total,
+    status: historyStatus,
+    durable,
+    error: historyError,
+    opening,
+    open,
+    remove,
+    exportJson,
+    importJson,
+  } = useArchive();
 
   // Where the page is when no run is selected: the search box, the history
   // list, or a past brief re-opened from it. One value rather than a pile of
@@ -242,6 +253,10 @@ export default function Home() {
         {showHistory && (
           <HistoryView
             entries={entries}
+            total={total}
+            status={historyStatus}
+            durable={durable}
+            loadError={historyError}
             opening={opening}
             notice={historyNote}
             onRunAgain={(rawQuery, promoters, type, tick) => {
@@ -254,12 +269,31 @@ export default function Home() {
                 if (opened) setPast(opened);
                 else
                   setHistoryNote(
-                    "That brief isn’t here any more — the saved copy was cleared and the server no longer has the run. Run it again to rebuild it.",
+                    "That brief couldn’t be opened — the server has no saved copy of it, or couldn’t be reached. Run it again to rebuild it.",
                   );
               });
             }}
-            onDelete={remove}
-            onClear={clear}
+            onWatch={(e) => {
+              // A run still going — someone else's, or one closed from this
+              // rail. Followed live, exactly like one started here; the
+              // lead-in countdown is for runs being started, so it is skipped.
+              if (!e.serverId) return;
+              const key = attach(
+                e.serverId,
+                { type: e.type, company: e.company, promoters: e.promoters, ticker: e.ticker, din: e.din },
+                Date.parse(e.startedAt),
+              );
+              setPrepped((p) => ({ ...p, [key]: true }));
+              setView("search");
+              setPast(null);
+              setHistoryNote(null);
+            }}
+            onDelete={(id) => {
+              setHistoryNote(null);
+              void remove(id).catch((e: unknown) =>
+                setHistoryNote(e instanceof Error ? e.message : "That run couldn’t be deleted."),
+              );
+            }}
             onExport={() => {
               void exportJson().catch(() =>
                 setHistoryNote(
@@ -283,13 +317,15 @@ export default function Home() {
           />
         )}
 
-        {/* A brief from history. Either the live run — the server keeps the last
-            hundred, so anything from today usually still resolves — or the copy
-            saved in this browser, which says so and prints without a server. */}
+        {/* A brief from the shared history — anyone's. Either the live run, when
+            the server still holds it, or the copy saved when it finished. Both
+            download through the server; only a copy this browser alone still
+            holds is printed from the page. */}
         {showPast && past && (
           <BriefView
             run={past.run}
             archived={past.archived}
+            localOnly={past.localOnly}
             onReset={() => setPast(null)}
             onRunAgain={() => {
               setPast(null);

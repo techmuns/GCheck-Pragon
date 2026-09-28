@@ -25,10 +25,14 @@ import { familyClusters } from "@/lib/family";
 interface Props {
   run: Run;
   onReset: () => void;
-  /** Rendered from the copy saved in this browser rather than from a live run.
-   *  The server no longer holds it, so nothing here may ask the server for
-   *  anything — the PDFs are produced locally instead. */
+  /** Rendered from a saved copy out of the shared history rather than from the
+   *  live run. The server still renders its PDFs — it resolves a saved run the
+   *  same way it resolves a live one. */
   archived?: boolean;
+  /** The saved copy exists only in this browser — a brief from before the
+   *  history was shared, whose upload has not landed. The server has nothing
+   *  to render, so the PDFs are produced by printing this page instead. */
+  localOnly?: boolean;
   /** Re-run this subject. Offered on a brief opened out of history, where the
    *  reason for opening it is usually to decide whether it still holds. */
   onRunAgain?: () => void;
@@ -279,6 +283,7 @@ export default function BriefView({
   run,
   onReset,
   archived = false,
+  localOnly = false,
   onRunAgain,
   onScreenPeople,
   onScreenCompanies,
@@ -289,9 +294,9 @@ export default function BriefView({
   // shows the wait — a spinner on both reads as though both are running.
   const [downloading, setDownloading] = useState<"detailed" | "onepager" | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
-  /** Which document the print stylesheet should reveal. Only meaningful for an
-   *  archived brief, where both PDFs are produced by printing this page rather
-   *  than by asking the server to render one. */
+  /** Which document the print stylesheet should reveal. Only meaningful for a
+   *  brief held only by this browser, where both PDFs are produced by printing
+   *  this page rather than by asking the server to render one. */
   const [printVariant, setPrintVariant] = useState<PrintVariant>("detailed");
   const [sourcesOpen, setSourcesOpen] = useState(false);
   const [clarificationsOpen, setClarificationsOpen] = useState(false);
@@ -306,12 +311,12 @@ export default function BriefView({
   const [pendingPrint, setPendingPrint] = useState(false);
 
   /**
-   * Print an archived brief.
+   * Print a brief only this browser holds.
    *
    * The two downloads are rendered server-side by driving Chromium over
-   * /print?id=…, and that route resolves the run out of the in-memory store —
-   * which by definition no longer holds an archived run. So a saved brief
-   * produces its PDFs the other way round: the same print component is already
+   * /print?id=…, and that route resolves the run out of the live store or the
+   * shared history — neither of which holds a copy that never reached the
+   * server. So such a brief produces its PDFs the other way round: the same print component is already
    * portalled to <body> and the print stylesheet already reveals only it, so
    * printing this page yields the identical A4 document with no server in it.
    * Both documents survive that way, one-pager included — it is a cut of the
@@ -552,12 +557,12 @@ export default function BriefView({
           {/* Two documents off one brief. The detailed record is everything
               the run produced; the one-pager is its executive sheet alone, for
               the reader walking into the meeting who wants the answer rather
-              than the file behind it. Both survive on a saved brief — they are
-              printed here rather than rendered by a server that no longer has
-              the run. */}
+              than the file behind it. Both survive on a brief opened from the
+              shared history — the server renders them from the saved copy —
+              and on one only this browser holds, which prints them here. */}
           <button
             type="button"
-            onClick={() => (archived ? printArchived("detailed") : download("detailed"))}
+            onClick={() => (localOnly ? printArchived("detailed") : download("detailed"))}
             disabled={downloading !== null}
             className="rounded-lg border border-[rgba(23,43,77,0.14)] bg-white px-3.5 py-2 text-[12.5px] font-medium text-navy-primary transition hover:bg-ice disabled:opacity-60"
           >
@@ -565,7 +570,7 @@ export default function BriefView({
           </button>
           <button
             type="button"
-            onClick={() => (archived ? printArchived("onepager") : download("onepager"))}
+            onClick={() => (localOnly ? printArchived("onepager") : download("onepager"))}
             disabled={downloading !== null}
             className="rounded-lg border border-[rgba(23,43,77,0.14)] bg-white px-3.5 py-2 text-[12.5px] font-medium text-navy-primary transition hover:bg-ice disabled:opacity-60"
           >
@@ -592,8 +597,15 @@ export default function BriefView({
 
       {archived && (
         <p className="no-print mb-3 rounded-lg bg-ice px-3 py-2 text-[12px] leading-relaxed text-ink-secondary">
-          Rebuilt from the copy saved in this browser on {formatGenerated(run.createdAt)} — the server no longer holds
-          this run, so the two documents above are printed from this page rather than rendered by it.
+          {localOnly ? (
+            <>
+              Rebuilt from the copy saved in this browser on {formatGenerated(run.createdAt)} — the shared history has
+              no copy of this run, so the two documents above are printed from this page rather than rendered by the
+              server.
+            </>
+          ) : (
+            <>Opened from the shared history — the brief as it stood when the run finished on {formatGenerated(run.createdAt)}.</>
+          )}
           {age(run.createdAt) !== null && age(run.createdAt)! >= 7 && (
             <> Nothing that has happened in the {age(run.createdAt)} days since is in it; run it again for that.</>
           )}
@@ -611,11 +623,11 @@ export default function BriefView({
           role="status"
         >
           {downloadError}{" "}
-          {archived ? (
-            // No print view to offer: the archived brief lives in this browser
-            // and /print?id= resolves against the server store, which is the
-            // 404 the saved copy exists to route around. Saying so is better
-            // than a link that dead-ends.
+          {localOnly ? (
+            // No print view to offer: this brief lives only in this browser
+            // and /print?id= resolves against the server, which is the 404 the
+            // local copy exists to route around. Saying so is better than a
+            // link that dead-ends.
             <>The saved brief can’t be exported from inside an embedded view — open this page in its own tab.</>
           ) : (
             <>
@@ -990,8 +1002,9 @@ export default function BriefView({
       </div>
 
       {/* The download output — print-only, portalled to <body>. The variant
-          only ever moves for an archived brief, whose PDFs are printed from
-          here; a live run's are rendered server-side and never touch it. */}
+          only ever moves for a brief only this browser holds, whose PDFs are
+          printed from here; every other brief's are rendered server-side and
+          never touch it. */}
       {printBrief && <BriefPrint brief={printBrief} variant={printVariant} />}
     </div>
   );

@@ -6,6 +6,7 @@ import { hasLlm } from "@/lib/collectors/env";
 import { tokenHealth } from "@/lib/tokenHealth";
 import { cacheStats } from "@/lib/searchCache";
 import { backendHealthSnapshot } from "@/lib/collectors/backendHealth";
+import { historyHealth } from "@/lib/historyServer";
 
 export const dynamic = "force-dynamic";
 
@@ -71,6 +72,11 @@ export async function GET() {
         // alone.
         extraction: hasLlm(),
       },
+      // Where the shared history is kept, and whether it survives a redeploy.
+      // Reported beside search rather than folded into its status: a history
+      // that resets costs the record, not the pre-screen, and must not page
+      // anyone at 3am — but it must never pass for one that holds.
+      history: historyHealth(),
       munshotToken: {
         state: token.state,
         expiresAt: token.expiresAt,

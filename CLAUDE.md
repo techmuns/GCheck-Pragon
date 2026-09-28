@@ -9,6 +9,7 @@ Governance red-flag pre-screen, embedded in the Munshot host as an iframe.
 | Backend (the engine) | **Render**, service `paragon` | `https://paragon-nsdx.onrender.com` |
 | Health / diagnostics | | `https://paragon-nsdx.onrender.com/api/health` |
 | Frontend (optional split) | Cloudflare Pages | only when `NEXT_PUBLIC_API_BASE` points at the backend |
+| Shared history | Postgres via `DATABASE_URL` | without it, a disk the free plan wipes — see below |
 
 `autoDeploy: true` — a push to `main` rebuilds Render. Check the dashboard shows
 the commit you expect before debugging anything else.
@@ -55,6 +56,30 @@ outlives the request that started it, so its token is held by run id and
 refreshed by the client's own poll — which is what keeps a 20-minute sweep from
 dying on the token it began with.
 
+## Shared history
+
+History is one record for everyone using Paragon — the History screen, the
+front page's recent list, the rail's count, "Open" and the PDF of any past run.
+The **server** records it (`lib/historyServer.ts`): a row when a run starts, the
+finished run (minus its activity log) when it ends. Nobody has to be watching.
+The browser only reads it (`lib/historyClient.ts`, polled with a version so an
+unchanged list costs one small query).
+
+- `DATABASE_URL` set → Postgres, durable. Not set → files under `HISTORY_DIR`
+  or `data/history`, which Render's free plan wipes on every deploy and idle
+  restart. `/api/health` → `history` and the History screen both say so.
+- `GET /api/research/:id` and the PDF route fall back to the saved copy, so a
+  brief opened from history downloads like a live one.
+- Per person, not shared: which subjects someone took off their recent list,
+  and the rail of runs they have open.
+- The old per-browser store (`lib/archiveStore.ts`) is read once per browser
+  and uploaded — adds only, never overwrites, never resurrects a deleted run.
+- There is deliberately no "Clear all": on a shared record it erases every
+  colleague's work. Deleting a row asks twice and says it is for everyone.
+- One instance is assumed (as the in-memory run store already assumes): a row
+  still "running" that this process does not hold, once it has been up three
+  minutes, is settled as interrupted by a restart.
+
 ## Search backends
 
 Chain, best first: `munshot` → `serpapi` → `programmable` → `firecrawl` →
@@ -72,7 +97,9 @@ problems rather than one).
 `npm test` runs them all. Individually: `check:keywords`, `check:attribution`,
 `check:clarifications`, `check:search`, `check:host-token`, `check:firecrawl`,
 `check:entity`, `check:judgment`, `check:substance`, `check:related`,
-`check:relevance`, `check:golden`, `check:archive`.
+`check:relevance`, `check:golden`, `check:archive`, `check:shared-history`
+(add `HISTORY_TEST_DATABASE_URL` for a database it may wipe to run it against
+Postgres too — never point it at `DATABASE_URL`).
 `npm run typecheck` and `npm run lint` are both expected to be clean.
 
 ## Hard-won rules

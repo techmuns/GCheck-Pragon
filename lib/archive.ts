@@ -9,7 +9,11 @@ import type { CollectorResult, Run, Severity, Subject } from "./types";
 // storage — the names, not the outcomes, and never the time they were run. So
 // "what did we screen last Tuesday, and what did it say" had no answer anywhere.
 //
-// This module is the shape of the answer. It is deliberately split in two:
+// This module is the shape of the answer, and it is shared by both places the
+// record has lived: the server's history store (lib/historyServer.ts), which
+// everyone using Paragon reads, and the per-browser archive it replaced
+// (lib/archiveStore.ts), which is now only read once to carry a browser's old
+// runs into the shared record. It is deliberately split in two:
 //
 //   ArchiveEntry     one small row per run — subject, timestamps, verdict,
 //                    counts. Cheap enough to keep hundreds of, and the thing
@@ -28,7 +32,7 @@ import type { CollectorResult, Run, Severity, Subject } from "./types";
 // records the pre-trim count on the record so the brief's own clarifications
 // still report what the source actually returned.
 //
-// No storage, no React and no `window` here — see lib/archiveStore.ts for the
+// No storage, no React and no `window` here — see lib/historyServer.ts for the
 // persistence and lib/useArchive.ts for the hook.
 
 export const ARCHIVE_VERSION = 1;
@@ -60,6 +64,11 @@ export interface ArchiveEntry {
   parentId?: string;
   /** Whether this belongs in the front page's short recent list. */
   showInRecent: boolean;
+  /** Who started it, as the host named them. The history is shared by everyone
+   *  using Paragon, and "who looked at this company last week" is half of what
+   *  a shared record is for. Absent outside the host, and on rows carried over
+   *  from before the record was shared unless the browser that held them knew. */
+  by?: string;
   /** Exactly the string handed to `start()` — for a director that is the
    *  DIN-decorated form, which is what makes "Run again" re-run the same person
    *  rather than everyone who shares their name. */
@@ -151,24 +160,38 @@ export function byteLength(value: unknown): number {
 }
 
 /**
- * A re-openable copy of a finished run.
+ * The whole finished run, minus the activity log — what the shared history
+ * keeps when it has the room, which on a server it almost always does.
+ *
+ * Everything but `events` and `error` is carried by spreading rather than by
+ * listing fields. The list used to be written out by hand, and when the
+ * relationship map, the keywords screened and the open leads were added to the
+ * run, the saved copy silently kept none of them: a brief re-opened from
+ * history lost its linked entities and its "screened and found clear" line with
+ * nothing on screen to say so. A field added tomorrow is kept by default.
+ */
+export function recordRun(run: Run): ArchivedRunBody | null {
+  if (!run.brief) return null;
+  const rest: Partial<Run> = { ...run };
+  delete rest.events;
+  delete rest.error;
+  return { ...(rest as Omit<Run, "events" | "error">), brief: run.brief };
+}
+
+/**
+ * A re-openable copy of a finished run, trimmed to fit a tight budget.
  *
  * `events` go — the activity log is the record of the work, and the work is
  * over. `error` goes with them; a body only exists for a run that produced a
  * brief. Everything the document is built from stays.
  */
 export function snapshotRun(run: Run): ArchivedRunBody | null {
-  if (!run.brief) return null;
+  const full = recordRun(run);
+  if (!full) return null;
 
   const body: ArchivedRunBody = {
-    id: run.id,
-    subject: run.subject,
-    status: run.status,
-    createdAt: run.createdAt,
-    progress: run.progress,
-    brief: run.brief,
-    diligence: run.diligence,
-    collected: run.collected ? trimCollected(run.collected) : undefined,
+    ...full,
+    collected: full.collected ? trimCollected(full.collected) : undefined,
   };
 
   // One more pass for the rare enormous run, taking it out of the open-web
